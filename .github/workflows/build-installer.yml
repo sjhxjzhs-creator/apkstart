@@ -1,0 +1,65 @@
+name: Build Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "内置运行时（离线可用的完整版）"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+        env:
+          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+
+      - name: Fetch runtime
+        if: ${{ inputs.full }}
+        run: node build/fetch-runtime.js engine
+
+      - name: Prepare runtime
+        if: ${{ inputs.full }}
+        run: node build/prepare-runtime.js --force
+        env:
+          XZ_PRESET: '6'
+          XZ_TIMEOUT_MS: '3600000'
+
+      - name: Bundle VC++ redist
+        if: ${{ inputs.full }}
+        shell: pwsh
+        run: |
+          $dir = "build\runtime"
+          if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+          curl.exe -L -o "$dir\vc_redist.x64.exe" "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+          if ((Get-Item "$dir\vc_redist.x64.exe").Length -lt 1MB) { throw "vc_redist download failed" }
+
+      - name: Build NSIS installer
+        run: npx electron-builder --win nsis --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Show output
+        shell: pwsh
+        run: Get-ChildItem dist/release | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apkstart-setup
+          path: dist/release/*Setup.exe
+          compression-level: 0
+          retention-days: 7
